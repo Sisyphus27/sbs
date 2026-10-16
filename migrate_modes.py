@@ -9,7 +9,6 @@ Run:  conda run -n sbs python migrate_modes.py --db sbs.db --backup-dir backups
 import argparse
 import os
 import shutil
-import sqlite3
 import sys
 from datetime import datetime, timezone
 

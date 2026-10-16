@@ -1,15 +1,7 @@
-"""Behavior guards for remaining legacy-engine bodyweight state paths."""
-import sqlite3
-from webapp.db import init_schema
-from webapp.repo import create_lift, update_settings, append_history
+"""Bodyweight behavior guards for the engine and current mode-switch path."""
+from webapp import repo
+from webapp.services.training import save_draft_set, finalize_week
 from sbs_cli.engine.onerm import estimate_1rm
-
-
-def _seed_bodyweight_db():
-    conn = sqlite3.connect(":memory:"); conn.row_factory = sqlite3.Row
-    init_schema(conn)
-    update_settings(conn, bodyweight=75.0)
-    return conn
 
 
 def test_guard_advance_progression_none_keeps_added_zero():
@@ -38,26 +30,17 @@ def test_guard_advance_t2_bodyweight_no_reset_mirrors_reps():
     assert state.target == 4     # clamp(3, 4, 10)
 
 
-def test_guard_mode_switch_derive_state_is_bodyweight_driven():
-    """ADR 0004 guard: mode.derive_state (preview + apply path) must thread
-    bodyweight into est1rm_from_history. A bodyweight lift (bw=75, pct=1.0,
-    added=0) switched to linear_t2 must derive est1rm == estimate_1rm(75, reps),
-    NOT estimate_1rm(0, reps) ~= 0. Regression for the call-site inventory miss
-    in the bodyweight-working-weight plan (whole-branch review finding)."""
-    from webapp.services.mode import derive_state
-    from webapp.repo import get_settings
-    conn = _seed_bodyweight_db()
-    lid = create_lift(conn, name="Chin-ups", load_model="bodyweight", mode="linear_t3",
-                      day=2, sort_order=1, sets=3,
-                      max=None, intensity=None, reps=None, repout=None, start=0.0,
-                      bodyweight_pct=1.0)
-    # history.weight is ADDED weight (ADR 0004 seam) — 0 for a pure-bodyweight lift.
-    append_history(conn, lid, week=1, weight=0.0, reps=5)  # added=0, bw=75 -> ww=75
-    settings = get_settings(conn)
-    derived = derive_state(conn, lid, "linear_t2", settings)
-    # Load-bearing claim: est1rm is bodyweight-driven, not 0.
+def test_guard_mode_switch_uses_recorded_bodyweight(db_conn, make_lift):
+    """A mode switch uses the session's bodyweight even after today's value changes."""
+    from webapp.services.mode import derive_slot_state
+    conn = db_conn
+    lid = make_lift(name="Chin-ups", load_model="bodyweight", mode="linear_t3",
+                    day=2, start=0.0, bodyweight_pct=1.0)
+    save_draft_set(conn, expected_week=1, slot_id=lid, set_number=3,
+                   actual_added_weight=0.0, reps=5, drives_progression=True,
+                   bodyweight_kg=75.0)
+    finalize_week(conn, expected_week=1)
+    repo.update_settings(conn, bodyweight=90.0)
+    derived = derive_slot_state(conn, lid, "linear_t2", repo.get_settings(conn))
     assert derived["est1rm"] == estimate_1rm(75.0, 5)
-    # Bodyweight T2 keeps its configured added weight; the historical estimate
-    # is observation state, not a loadable-T2 reset input.
     assert derived["weight"] == 0.0
-    conn.close()

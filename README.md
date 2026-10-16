@@ -86,7 +86,7 @@ rounding(取整粒度)、days_per_week、incr、t2_reset_pct、t2_fail、t3_targ
 ## 开发 / 测试
 
 ```bash
-conda run -n sbs python -m pytest tests/ -q      # 108 个测试(引擎 74 + repo/service/route/migrate)
+conda run -n sbs python -m pytest tests/ -q
 conda run -n sbs python -m pip install -r requirements.txt
 ```
 
@@ -107,8 +107,8 @@ D:\WorkSpace\sbs\
 │   ├─ repo.py              # Repository: settings/lifts/lift_state/history
 │   ├─ backup.py            # 提交前快照
 │   ├─ services/
-│   │   ├─ advance.py       # 引擎适配器: DB→dataclass→引擎→DB
-│   │   └─ tier.py          # 换 tier(保留历史)
+│   │   ├─ training.py      # 逐组记录、计划、预览与每周原子结算
+│   │   └─ mode.py          # 当前训练槽位的模式切换(保留历史)
 │   ├─ routes/              # plan / lifts / settings 蓝图
 │   └─ templates/ + static/  # Jinja + htmx(离线)
 ├─ sbs_cli/                 # 引擎(复用,不动)
@@ -117,7 +117,7 @@ D:\WorkSpace\sbs\
 ├─ sbs.db                   # 唯一数据文件(别提交)
 ├─ backups/                 # 自动快照
 ├─ profile.yaml / state.yaml  # 旧数据(migrate 读一次)
-└─ tests/                   # 108 测试
+└─ tests/                   # 引擎、数据迁移、服务、路由与前端状态测试
 ```
 
 ## 打包成 exe(可选)

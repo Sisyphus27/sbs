@@ -1,5 +1,5 @@
 """CLI entry: init / week / next / show."""
-import argparse, os, sys
+import argparse, os
 from .data import io as dio
 from .program import initial_state, advance_lift
 from .importer import import_profile

@@ -59,16 +59,16 @@ def test_list_and_get_lift(legacy_conn):
     assert repo.get_lift_by_name(conn, "Squat")["id"] == lid
 
 
-def test_update_and_delete_lift(legacy_conn):
-    conn = legacy_conn
-    lid = repo.create_lift(conn, name="Squat", load_model="barbell", mode="sbs",
-                           day=1, sort_order=0, sets=5, max=135.0, intensity=0.7,
-                           reps=5, repout=10, start=None)
-    repo.update_lift(conn, lid, intensity=0.75, day=2)
-    assert repo.get_lift(conn, lid)["intensity"] == 0.75
-    repo.delete_lift(conn, lid)
-    assert repo.list_lifts(conn) == []
-    assert repo.get_lift_state(conn, lid) is None  # cascade
+def test_update_and_delete_training_slot(db_conn, make_lift):
+    lid = make_lift(name="Squat", mode="sbs", sets=5, max=135.0,
+                    intensity=0.7, reps=5, repout=10, start=None, lift_kind="main")
+    with db_conn:
+        repo.update_training_slot(db_conn, lid, intensity=0.75, day=2)
+    assert repo.get_training_slot(db_conn, lid)["intensity"] == 0.75
+    with db_conn:
+        repo.delete_training_slot(db_conn, lid)
+    assert repo.list_training_slots(db_conn) == []
+    assert repo.get_training_state(db_conn, lid) is None
 
 
 def test_create_lift_allows_duplicate_name_different_day(legacy_conn):
@@ -108,25 +108,6 @@ def test_append_history_and_list(legacy_conn):
     assert rows[1]["week"] == 2
 
 
-def test_week_log_upsert_get_clear(legacy_conn):
-    conn = legacy_conn
-    lid = repo.create_lift(conn, name="Squat", load_model="barbell", mode="sbs",
-                           day=1, sort_order=0, sets=5, max=135.0, intensity=0.7,
-                           reps=5, repout=10, start=None)
-    assert repo.get_week_logs(conn, 1) == {}
-    repo.save_log(conn, lid, 1, 11)
-    assert repo.get_week_logs(conn, 1) == {lid: 11}
-    repo.save_log(conn, lid, 1, 12)  # upsert overwrites
-    assert repo.get_week_logs(conn, 1) == {lid: 12}
-    repo.clear_one_log(conn, lid, 1)
-    assert repo.get_week_logs(conn, 1) == {}
-    repo.save_log(conn, lid, 1, 11)
-    repo.save_log(conn, lid, 2, 9)   # different week, independent
-    repo.clear_week_logs(conn, 1)
-    assert repo.get_week_logs(conn, 1) == {}
-    assert repo.get_week_logs(conn, 2) == {lid: 9}
-
-
 # ---------- Task 5: sbs_schedule + lift_kind + reseeded_cycle ----------
 
 
@@ -162,13 +143,12 @@ def test_load_schedule_returns_dataclasses(legacy_conn):
 
 
 def test_save_lift_state_does_not_clobber_reseeded_cycle(legacy_conn):
-    """advance_week must not reset reseeded_cycle to 0 every week (ADR 0002)."""
+    """Legacy import state updates preserve an existing reseed stamp."""
     conn = legacy_conn
     lid = repo.create_lift(conn, name="Squat", load_model="barbell", mode="sbs",
                            day=1, sort_order=0, sets=5, max=100.0, intensity=None,
                            reps=None, repout=None, start=None, lift_kind="main")
-    repo.set_reseed(conn, lid, cycle=2)               # stamp it
-    # simulate an advance-week UPSERT (no reseeded_cycle passed)
+    conn.execute("UPDATE lift_state SET reseeded_cycle=2 WHERE lift_id=?", (lid,))
     repo.save_lift_state(conn, lid, mode="sbs", tm=101.5, weight=None,
                          target=None, streak=0, est1rm=None)
     assert repo.get_lift_state(conn, lid)["reseeded_cycle"] == 2   # preserved
@@ -182,25 +162,21 @@ def test_create_lift_accepts_lift_kind(legacy_conn):
     assert repo.get_lift(conn, lid)["lift_kind"] == "main"
 
 
-def test_set_reseed_writes_max_tm_and_cycle(legacy_conn):
-    conn = legacy_conn
-    lid = repo.create_lift(conn, name="Squat", load_model="barbell", mode="sbs",
-                           day=1, sort_order=0, sets=5, max=100.0, intensity=None,
-                           reps=None, repout=None, start=None, lift_kind="main")
-    repo.set_reseed(conn, lid, new_max=120.0, cycle=2)
-    assert repo.get_lift(conn, lid)["max"] == 120.0
-    st = repo.get_lift_state(conn, lid)
+def test_set_training_reseed_writes_max_tm_and_cycle(db_conn, make_lift):
+    lid = make_lift(mode="sbs", max=100.0, start=None, lift_kind="main")
+    with db_conn:
+        repo.set_training_reseed(db_conn, lid, new_max=120.0, cycle=2)
+    assert repo.get_training_slot(db_conn, lid)["max"] == 120.0
+    st = repo.get_training_state(db_conn, lid)
     assert st["tm"] == 120.0
     assert st["reseeded_cycle"] == 2
 
 
-def test_set_reseed_skip_keeps_tm_advances_cycle(legacy_conn):
-    conn = legacy_conn
-    lid = repo.create_lift(conn, name="Squat", load_model="barbell", mode="sbs",
-                           day=1, sort_order=0, sets=5, max=100.0, intensity=None,
-                           reps=None, repout=None, start=None, lift_kind="main")
-    repo.set_reseed(conn, lid, cycle=2)  # no new_max -> skip
-    st = repo.get_lift_state(conn, lid)
+def test_set_training_reseed_skip_keeps_tm_advances_cycle(db_conn, make_lift):
+    lid = make_lift(mode="sbs", max=100.0, start=None, lift_kind="main")
+    with db_conn:
+        repo.set_training_reseed(db_conn, lid, cycle=2)
+    st = repo.get_training_state(db_conn, lid)
     assert st["tm"] == 100.0            # unchanged
     assert st["reseeded_cycle"] == 2
 
@@ -223,33 +199,25 @@ def test_create_lift_incr_defaults_null(legacy_conn):
     assert repo.get_lift(conn, lid)["incr"] is None
 
 
-def test_update_lift_changes_incr(legacy_conn):
-    conn = legacy_conn
-    lid = repo.create_lift(conn, name="Rows", load_model="barbell", mode="linear_t2",
-                           day=1, sort_order=0, sets=3, max=None, intensity=None,
-                           reps=None, repout=None, start=85.0)
-    repo.update_lift(conn, lid, incr=5.0)
-    assert repo.get_lift(conn, lid)["incr"] == 5.0
+def test_update_training_slot_changes_incr(db_conn, make_lift):
+    lid = make_lift(name="Rows", mode="linear_t2", start=85.0)
+    with db_conn:
+        repo.update_training_slot(db_conn, lid, incr=5.0)
+    assert repo.get_training_slot(db_conn, lid)["incr"] == 5.0
 
 
-def test_update_lift_can_clear_incr_to_null(legacy_conn):
-    conn = legacy_conn
-    lid = repo.create_lift(conn, name="Rows", load_model="barbell", mode="linear_t2",
-                           day=1, sort_order=0, sets=3, max=None, intensity=None,
-                           reps=None, repout=None, start=85.0, incr=5.0)
-    repo.update_lift(conn, lid, incr=None)
-    assert repo.get_lift(conn, lid)["incr"] is None
+def test_update_training_slot_can_clear_incr_to_null(db_conn, make_lift):
+    lid = make_lift(name="Rows", mode="linear_t2", start=85.0, incr=5.0)
+    with db_conn:
+        repo.update_training_slot(db_conn, lid, incr=None)
+    assert repo.get_training_slot(db_conn, lid)["incr"] is None
 
 
-def test_update_lift_rejects_unknown_column(legacy_conn):
-    # _LIFT_COLS 守卫：incr 已纳入，但拼错的列名仍必须拒绝
+def test_update_training_slot_rejects_unknown_column(db_conn, make_lift):
     import pytest
-    conn = legacy_conn
-    lid = repo.create_lift(conn, name="Rows", load_model="barbell", mode="linear_t2",
-                           day=1, sort_order=0, sets=3, max=None, intensity=None,
-                           reps=None, repout=None, start=85.0)
+    lid = make_lift(name="Rows", mode="linear_t2", start=85.0)
     with pytest.raises(ValueError):
-        repo.update_lift(conn, lid, not_a_column=1)
+        repo.update_training_slot(db_conn, lid, not_a_column=1)
 
 
 # ---------- ADR 0005: load_model/mode + bodyweight_pct ----------

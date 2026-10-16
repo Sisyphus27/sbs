@@ -103,9 +103,8 @@ def _replay_t2(conn: sqlite3.Connection) -> int:
     """Replay every linear_t2 lift's state through the new 1-strike ``t2_next`` via
     ``recompute_state``. Writes via direct ``UPDATE`` on
     (mode, weight, target, streak, est1rm) — does NOT touch ``reseeded_cycle``
-    (per ADR 0002 / F1: only ``set_reseed`` and this migration's ALTER + UPDATE
-    default write that column). Idempotent: replaying the same history under the
-    same profile converges."""
+    (ADR 0002). Current app reseeds target ``strength_state`` instead.
+    Idempotent: replaying the same history under the same profile converges."""
     settings = repo.get_settings(conn)
     schedule = repo.load_schedule(conn)
     # An empty lift list is fine — recompute_state only reads globals + schedule.

@@ -1,5 +1,4 @@
-"""SQLite repository: settings / lifts / lift_state / history CRUD."""
-from typing import Optional
+"""SQLite repository for current training and legacy import tooling."""
 import sqlite3
 
 
@@ -52,12 +51,7 @@ def update_settings(conn: sqlite3.Connection, **fields) -> None:
     conn.commit()
 
 
-# ---------- lifts ----------
-_LIFT_COLS = ("name", "load_model", "mode", "day", "sort_order", "sets",
-              "max", "intensity", "reps", "repout", "start", "lift_kind", "incr",
-              "bodyweight_pct")
-
-
+# ---------- legacy import ----------
 def create_lift(conn: sqlite3.Connection, *, name: str,
                 load_model: str, mode: str, day: int,
                 sort_order: int, sets: int, max, intensity, reps, repout,
@@ -175,32 +169,12 @@ def get_lift_by_name(conn: sqlite3.Connection, name: str):
     return conn.execute("SELECT * FROM lifts WHERE name = ?", (name,)).fetchone()
 
 
-def update_lift(conn: sqlite3.Connection, lift_id: int, **fields) -> None:
-    bad = set(fields) - set(_LIFT_COLS)
-    if bad:
-        raise ValueError(f"unknown lift columns: {bad}")
-    if not fields:
-        return
-    assignments = ", ".join(f"{c} = ?" for c in fields)
-    conn.execute(f"UPDATE lifts SET {assignments} WHERE id = ?",
-                 (*fields.values(), lift_id))
-    conn.commit()
-
-
-def delete_lift(conn: sqlite3.Connection, lift_id: int) -> None:
-    conn.execute("DELETE FROM lifts WHERE id = ?", (lift_id,))
-    conn.commit()
-
-
 # ---------- lift_state (read; full CRUD in Task 4) ----------
 def get_lift_state(conn: sqlite3.Connection, lift_id: int):
     return conn.execute("SELECT * FROM lift_state WHERE lift_id = ?", (lift_id,)).fetchone()
 
 
-# ---------- lift_state ----------
-_STATE_COLS = ("mode", "tm", "weight", "target", "streak", "est1rm")
-
-
+# ---------- legacy lift_state ----------
 def save_lift_state(conn: sqlite3.Connection, lift_id: int, *, mode: str, tm,
                     weight, target, streak: int, est1rm) -> None:
     """Upsert lift_state from engine-produced fields. Does NOT touch history table
@@ -234,31 +208,6 @@ def list_history(conn: sqlite3.Connection, lift_id: int):
     return conn.execute(
         "SELECT * FROM history WHERE lift_id = ? ORDER BY id", (lift_id,)
     ).fetchall()
-
-
-# ---------- week_log (per-week last-set reps, saved immediately, not yet advanced) ----------
-# ADR 0009 batch 2: these execute only — the caller owns the commit. The autosave
-# route commits per request; submit commits once after the advance+clear unit.
-def save_log(conn: sqlite3.Connection, lift_id: int, week: int, reps: int) -> None:
-    """Upsert this lift's logged last-set reps for the given week."""
-    conn.execute(
-        "INSERT INTO week_log (lift_id, week, reps) VALUES (?, ?, ?) "
-        "ON CONFLICT(lift_id, week) DO UPDATE SET reps=excluded.reps",
-        (lift_id, week, reps),
-    )
-
-
-def clear_one_log(conn: sqlite3.Connection, lift_id: int, week: int) -> None:
-    conn.execute("DELETE FROM week_log WHERE lift_id = ? AND week = ?", (lift_id, week))
-
-
-def get_week_logs(conn: sqlite3.Connection, week: int) -> dict:
-    rows = conn.execute("SELECT lift_id, reps FROM week_log WHERE week = ?", (week,)).fetchall()
-    return {r["lift_id"]: r["reps"] for r in rows}
-
-
-def clear_week_logs(conn: sqlite3.Connection, week: int) -> None:
-    conn.execute("DELETE FROM week_log WHERE week = ?", (week,))
 
 
 # ---------- v1 training facts ----------
@@ -573,20 +522,3 @@ def reset_schedule(conn: sqlite3.Connection) -> None:
     from sbs_cli.defaults import DEFAULT_SCHEDULE
     replace_schedule(conn, [(r.kind, r.week, r.intensity, r.reps, r.repout)
                             for r in DEFAULT_SCHEDULE])
-
-
-# ---------- reseed (Task 5) ----------
-def set_reseed(conn: sqlite3.Connection, lift_id: int, *, cycle: int, new_max=None) -> None:
-    """Stamp ``reseeded_cycle`` on an sbs lift; if ``new_max`` is given, also set
-    ``lifts.max`` and ``lift_state.tm`` to it.
-
-    This is the ONLY writer of ``reseeded_cycle`` besides the one-shot migration
-    (Task 7). In particular ``save_lift_state`` deliberately omits the column so
-    that ``advance_week``'s weekly UPSERT cannot clobber the reseed stamp (ADR 0002).
-    """
-    conn.execute(
-        "UPDATE lift_state SET reseeded_cycle = ? WHERE lift_id = ?", (cycle, lift_id))
-    if new_max is not None:
-        conn.execute("UPDATE lifts SET max = ? WHERE id = ?", (new_max, lift_id))
-        conn.execute("UPDATE lift_state SET tm = ? WHERE lift_id = ?", (new_max, lift_id))
-    conn.commit()

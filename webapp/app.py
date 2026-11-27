@@ -1,10 +1,15 @@
 """Flask app factory + launch."""
 import os
+import socket
 import webbrowser
 from threading import Timer
 from flask import Flask
 from .db import close_db, connect, DEFAULT_DB_PATH
 from .migration import migrate_to_v3
+
+
+DEFAULT_PORT = 5000
+FALLBACK_PORTS = (5800, 8000, 8080, 8800, 0)
 
 
 def create_app(db_path: str | None = None, backup_dir: str | None = None,
@@ -61,8 +66,39 @@ def create_app(db_path: str | None = None, backup_dir: str | None = None,
     return app
 
 
-def run(host: str = "127.0.0.1", port: int = 5000, open_browser: bool = True) -> None:
+def _try_bind(host: str, port: int) -> int | None:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((host, port))
+            return sock.getsockname()[1]
+        except OSError:
+            return None
+
+
+def _resolve_port(host: str, preferred: int) -> int:
+    candidates = [preferred] if preferred == 0 else [
+        preferred,
+        *(p for p in FALLBACK_PORTS if p != preferred),
+    ]
+    for candidate in candidates:
+        bound = _try_bind(host, candidate)
+        if bound is not None:
+            return bound
+    raise OSError(f"Unable to bind any local port on {host} (tried {candidates})")
+
+
+def run(host: str = "127.0.0.1", port: int | None = None, open_browser: bool = True) -> None:
+    preferred = int(os.environ.get("SBS_PORT", DEFAULT_PORT)) if port is None else port
+    actual_port = _resolve_port(host, preferred)
+    url_host = f"[{host}]" if ":" in host else host
+    url = f"http://{url_host}:{actual_port}/"
+    if actual_port != preferred and preferred != 0:
+        print(
+            f"[sbs] Port {preferred} unavailable (in use or reserved by OS); using {url}",
+            flush=True,
+        )
     app = create_app()
     if open_browser:
-        Timer(1.0, lambda: webbrowser.open(f"http://{host}:{port}/")).start()
-    app.run(host=host, port=port)
+        Timer(1.0, lambda: webbrowser.open(url)).start()
+    app.run(host=host, port=actual_port)
